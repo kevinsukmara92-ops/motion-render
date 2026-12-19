@@ -1,0 +1,140 @@
+name: Render motion graphic
+
+# Jalur render utama: film dipecah jadi segmen, dirender paralel di runner,
+# disambung ffmpeg, hasil akhir diunggah sebagai artifact + aset release.
+# Picu manual dari tab Actions (workflow_dispatch) atau dengan mengubah
+# render-request.json (dipakai Muse untuk dispatch lewat push).
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Nama folder di projects/
+        required: true
+        default: leonidas
+      segments:
+        description: Jumlah segmen paralel
+        required: true
+        default: "8"
+      fps:
+        description: Frame per detik
+        required: true
+        default: "60"
+      width:
+        description: Lebar piksel
+        required: true
+        default: "1920"
+      height:
+        description: Tinggi piksel
+        required: true
+        default: "1080"
+  push:
+    branches: [main]
+    paths:
+      - render-request.json
+      - projects/**
+      - tools/**
+      - .github/workflows/render.yml
+
+permissions:
+  contents: write
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      project: ${{ steps.cfg.outputs.project }}
+      fps: ${{ steps.cfg.outputs.fps }}
+      width: ${{ steps.cfg.outputs.width }}
+      height: ${{ steps.cfg.outputs.height }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "project=${{ inputs.project }}" >> "$GITHUB_OUTPUT"
+            echo "segments=${{ inputs.segments }}" >> "$GITHUB_OUTPUT"
+            echo "fps=${{ inputs.fps }}" >> "$GITHUB_OUTPUT"
+            echo "width=${{ inputs.width }}" >> "$GITHUB_OUTPUT"
+            echo "height=${{ inputs.height }}" >> "$GITHUB_OUTPUT"
+          else
+            jq -r 'to_entries[] | "\(.key)=\(.value)"' render-request.json >> "$GITHUB_OUTPUT"
+          fi
+      - id: plan
+        run: |
+          echo "matrix=$(node tools/plan.mjs '${{ steps.cfg.outputs.project }}' '${{ steps.cfg.outputs.segments }}' '${{ steps.cfg.outputs.fps }}')" >> "$GITHUB_OUTPUT"
+
+  render:
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ hashFiles('package.json') }}
+      - run: npm install --no-audit --no-fund
+      - run: node node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell
+      - name: Ambil aset proyek (font dsb, bila ada)
+        run: |
+          if [ -f "projects/${{ needs.setup.outputs.project }}/fetch-assets.sh" ]; then
+            sh "projects/${{ needs.setup.outputs.project }}/fetch-assets.sh"
+          fi
+      - name: Render segmen ${{ matrix.index }} (frame ${{ matrix.start }}-${{ matrix.end }})
+        run: |
+          node tools/render-segment.mjs \
+            --project '${{ needs.setup.outputs.project }}' \
+            --start ${{ matrix.start }} --end ${{ matrix.end }} \
+            --fps ${{ needs.setup.outputs.fps }} \
+            --width ${{ needs.setup.outputs.width }} \
+            --height ${{ needs.setup.outputs.height }} \
+            --out "seg_${{ matrix.index }}.mp4"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: segment-${{ matrix.index }}
+          path: seg_${{ matrix.index }}.mp4
+          retention-days: 7
+
+  join:
+    needs: [setup, render]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: segment-*
+          merge-multiple: true
+      - name: Sambung segmen dan verifikasi
+        run: |
+          ls -la seg_*.mp4
+          for f in $(ls seg_*.mp4 | sort -t_ -k2 -n); do echo "file '$f'"; done > concat.txt
+          cat concat.txt
+          ffmpeg -y -loglevel error -f concat -safe 0 -i concat.txt -c copy \
+            "${{ needs.setup.outputs.project }}-picture.mp4"
+          ffprobe -v error -show_entries format=duration,size \
+            -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames \
+            -of default=noprint_wrappers=1 \
+            "${{ needs.setup.outputs.project }}-picture.mp4" | tee render-info.txt
+          sha256sum "${{ needs.setup.outputs.project }}-picture.mp4" >> render-info.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.setup.outputs.project }}-picture
+          path: |
+            ${{ needs.setup.outputs.project }}-picture.mp4
+            render-info.txt
+          retention-days: 14
+      - name: Publikasikan sebagai aset release (unduhan publik)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="render-${{ needs.setup.outputs.project }}-${{ github.run_number }}-${{ github.run_attempt }}"
+          gh release create "$tag" \
+            "${{ needs.setup.outputs.project }}-picture.mp4" render-info.txt \
+            --repo "${{ github.repository }}" \
+            --title "Render ${{ needs.setup.outputs.project }} #${{ github.run_number }}" \
+            --notes "Hasil render GitHub Actions run ${{ github.run_number }} (picture-only; audio dimixing lokal)."
