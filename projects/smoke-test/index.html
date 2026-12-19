@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Smoke test render</title>
+<style>html,body{margin:0;background:#101418;overflow:hidden}canvas{display:block}</style>
+</head><body><canvas id="c" width="1280" height="720"></canvas>
+<script>
+// Smoke test jalur render GitHub Actions: bola memantul + teks + hitungan frame.
+// Kontrak: window.render(tDetik), window.DUR, window.READY.
+const cv = document.getElementById('c'), x = cv.getContext('2d');
+const W = 1280, H = 720, FPS = 60;
+window.DUR = 3;
+window.render = function (t) {
+  const f = Math.round(t * FPS);
+  x.fillStyle = '#101418'; x.fillRect(0, 0, W, H);
+  // lantai
+  x.fillStyle = '#2a323c'; x.fillRect(0, H - 90, W, 90);
+  x.fillStyle = '#3d4754'; x.fillRect(0, H - 90, W, 4);
+  // bola: parabola memantul, bergerak kiri ke kanan
+  const bx = 120 + (W - 240) * (t / window.DUR);
+  const bounce = Math.abs(Math.sin(t * Math.PI * 2));
+  const by = (H - 90 - 46) - bounce * 340;
+  x.fillStyle = 'rgba(0,0,0,.35)';
+  x.beginPath(); x.ellipse(bx, H - 78, 52 - bounce * 22, 10, 0, 0, 7); x.fill();
+  const g = x.createRadialGradient(bx - 16, by - 16, 6, bx, by, 48);
+  g.addColorStop(0, '#ffd98a'); g.addColorStop(1, '#e07b24');
+  x.fillStyle = g;
+  x.beginPath(); x.arc(bx, by, 46, 0, 7); x.fill();
+  // teks
+  x.textAlign = 'center';
+  x.fillStyle = '#f2f5f8';
+  x.font = 'bold 92px system-ui, sans-serif';
+  x.fillText('RENDER OK', W / 2, 170);
+  x.font = '36px ui-monospace, monospace';
+  x.fillStyle = '#9fb2c3';
+  x.fillText('frame ' + f + ' / ' + Math.round(window.DUR * FPS) +
+             '   t=' + t.toFixed(2) + 's   1280x720 60fps', W / 2, 240);
+  // progress bar
+  x.fillStyle = '#2a323c'; x.fillRect(240, 290, W - 480, 14);
+  x.fillStyle = '#57c785'; x.fillRect(240, 290, (W - 480) * (t / window.DUR), 14);
+};
+window.render(0);
+window.READY = true;
+</script></body></html>
