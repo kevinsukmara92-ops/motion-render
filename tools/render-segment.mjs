@@ -5,6 +5,12 @@
 import fs from 'fs'; import path from 'path'; import http from 'http';
 import { spawn } from 'child_process';
 import { chromium } from 'playwright-core';
+import ffmpegStatic from 'ffmpeg-static';
+// Runner GitHub tidak menyediakan ffmpeg; pakai binary dari npm (ffmpeg-static),
+// fallback ke ffmpeg sistem bila ada.
+const FFMPEG = (ffmpegStatic && fs.existsSync(ffmpegStatic)) ? ffmpegStatic : 'ffmpeg';
+const fail = msg => { console.error(`::error::render-segment: ${msg}`); process.exit(1); };
+process.on('unhandledRejection', e => fail(e?.stack || String(e)));
 
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
@@ -27,17 +33,17 @@ const server = http.createServer((req, res) => {
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
 
-const browser = await chromium.launch({ args: ['--enable-gpu', '--ignore-gpu-blocklist', '--font-render-hinting=none', '--force-color-profile=srgb'] });
+const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--font-render-hinting=none', '--force-color-profile=srgb'] });
 const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
 let failed = null;
 page.on('pageerror', e => { failed = e.message; });
 page.on('response', r => { if (r.status() >= 400 && ['script', 'document'].includes(r.request().resourceType())) failed = `${r.status()} ${r.url()}`; });
 await page.goto(`http://127.0.0.1:${port}/projects/${PROJECT}/index.html`);
 await page.waitForFunction(() => window.READY === true, null, { timeout: 60000 });
-if (failed) { console.error('halaman error:', failed); process.exit(1); }
+if (failed) fail('halaman error: ' + failed);
 
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
-const ff = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', '-',
+const ff = spawn(FFMPEG, ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', '-',
   '-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p', OUT], { stdio: ['pipe', 'inherit', 'inherit'] });
 let ffDead = null, ffDone;
 const ffClosed = new Promise(r => { ffDone = r; });
@@ -55,5 +61,5 @@ for (let f = START; f < END && !ffDead && !failed; f++) {
 ff.stdin.end();
 const code = await ffClosed;
 await browser.close(); server.close();
-if (failed || ffDead || code !== 0) { console.error('render gagal:', failed || ffDead || `ffmpeg exit ${code}`); process.exit(1); }
+if (failed || ffDead || code !== 0) fail(failed || ffDead || `ffmpeg exit ${code}`);
 console.log(`selesai ${OUT} frame ${START}-${END - 1} dalam ${((Date.now() - t0) / 1000).toFixed(1)}s`);
