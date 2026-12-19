@@ -1,0 +1,1 @@
+{"dependencies":{"playwright-core":"1.63.0"},"description":"Render motion graphic berbasis kode di GitHub Actions: segmen paralel, disambung ffmpeg.","engines":{"node":">=20"},"name":"motion-render","private":true,"type":"module"}
